@@ -23,7 +23,7 @@ on:
         description: 'Enter KernelSU build json'
         required: true
         type: string
-        default: '[{"type":"BAKASU","hash":"969de3d0ce65d2d75e5a2f6c548d9e14817ef459"}]'
+        default: '[{"type":"KSUN","hash":"9dce8be9f3e43d2fc4120fc5e952b91202f106df"}]'
       optimize_level:
         description: "Compiler optimization level"
         required: true
@@ -101,16 +101,16 @@ jobs:
         run: |
           set -euo pipefail
           echo "::group::Matrix generation"
-          
+
           input="${{ github.event.inputs.op_model }}"
           ksu_options_raw='${{ github.event.inputs.ksu_options }}'
-          if ! ksu_options_normalized=$(echo "$ksu_options_raw" | jq -c 'map(if .type then .type |= ascii_upcase | if .hash == null then if .type == "BAKASU" then .hash = "dev" elif .type == "KSU" then .hash = "main" else .hash end else . end else error("No type found") end)' 2>&1); then
+          if ! ksu_options_normalized=$(echo "$ksu_options_raw" | jq -c 'map(if .type then .type |= ascii_upcase | if .hash == null then if .type == "KSUN" then .hash = "dev" elif .type == "KSU" then .hash = "main" else .hash end else . end else error("No type found") end)' 2>&1); then
             echo "::error::ksu_options validation failed: $ksu_options_normalized"
             exit 1
           fi
-          
+
           echo "ksu_options_normalized=$ksu_options_normalized" >> $GITHUB_OUTPUT
-          
+
           echo "[" > matrix.json
           mapfile -t all_json_files < <(find configs/ -name "*.json" -print0 | xargs -0 -n1)
           for i in "${!all_json_files[@]}"; do
@@ -123,9 +123,9 @@ jobs:
             fi
           done
           echo "]" >> matrix.json
-          
+
           jq_filter="."
-          
+
           case "$input" in
             A14+15+16)
               ;;
@@ -147,10 +147,10 @@ jobs:
             android*-*.*)
               # Extract android version and kernel version
               IFS='-' read -r av kv <<< "$input"
-              
+
               # Build android*-* only for A15 and A16
               jq_filter="map(select(.os_version == \"A15\" or .os_version == \"A16\")) | map(select(.android_version == \"$av\" and .kernel_version == \"$kv\"))"
-              
+
               echo "ℹ️  Android-Kernel filter applied: $av-$kv"
               echo "   Restricted to: A15 and A16 only"
               ;;
@@ -159,17 +159,17 @@ jobs:
               jq_filter="map(select(false))"
               ;;
           esac
-          
+
           filtered=$(jq -c "$jq_filter" matrix.json)
           count=$(jq 'length' <<<"$filtered")
-          
+
           filtered=$(echo "$filtered" | jq '
             sort_by(
               (.os_version | gsub("A"; "") | tonumber) * -1,
               .model
             )
           ')
-          
+
           if [ "$count" -eq 0 ]; then
             echo "::error::No config files found for input '$input' after applying filters!"
             echo ""
@@ -177,40 +177,40 @@ jobs:
             jq -r '.[] | "  - \(.model) (\(.os_version), \(.android_version)-\(.kernel_version))"' matrix.json
             exit 1
           fi
-          
+
           echo "$filtered" | jq '.' > matrix.json
           echo "$ksu_options_normalized" > ksu_temp.json
-          
+
           # For each device + each ksu option → one combined entry
           merged_matrix=$(jq -n \
             --slurpfile devices matrix.json \
             --slurpfile ksu_list ksu_temp.json \
             '[ $devices[0][] as $dev | $ksu_list[0][] as $ksu | ($dev + {ksu_type: $ksu.type, ksu_hash: $ksu.hash}) ]')
-          
+
           rm ksu_temp.json
           final_count=$(echo "$merged_matrix" | jq 'length')
-          
+
           echo "✅ Found $final_count device(s) to build"
           echo ""
           echo "Selected devices:"
           jq -r '.[] | "  - \(.model) (\(.os_version), \(.android_version)-\(.kernel_version), \(.ksu_type) - \(.ksu_hash))"' <<<"$merged_matrix"
-          
+
           echo "count=$count" >> "$GITHUB_OUTPUT"
-          
+
           ksu_type=$(echo "$ksu_options_normalized" | jq -r '.[0].type')
           ksu_ref=$(echo "$ksu_options_normalized" | jq -r '.[0].hash')
-          
-          if [ "$ksu_type" == "BAKASU" ]; then
-            KSU_REPO_OWNER="Baka-SU"
-            KSU_REPO_NAME="BakaSU"
+
+          if [ "$ksu_type" == "KSUN" ]; then
+            KSU_REPO_OWNER="KernelSU-Next"
+            KSU_REPO_NAME="KernelSU-Next"
           else
             KSU_REPO_OWNER="tiann"
             KSU_REPO_NAME="KernelSU"
           fi
-          
+
           HEAD_REF="refs/heads/${ksu_ref}"
           TAG_REF="refs/tags/${ksu_ref}"
-          
+
           QUERY='query($owner: String!, $name: String!, $headRef: String!, $tagRef: String!, $objRef: String!) {
             repository(owner: $owner, name: $name) {
               hb: ref(qualifiedName: $headRef) { t: target { ... on Commit { o: oid } } }
@@ -218,49 +218,49 @@ jobs:
               ho: object(expression: $objRef) { ... on Commit { o: oid } }
             }
           }'
-          
+
           MAX_RETRIES=3
           RETRY_COUNT=0
           RETRY_DELAY=5 # Seconds to wait between retries
-          
+
           echo "Resolving $ksu_type hash ($ksu_ref)..."
-          
+
           until [ $RETRY_COUNT -ge $MAX_RETRIES ]; do
             RESULT=$(gh api graphql -f query="$QUERY" -f owner="$KSU_REPO_OWNER" -f name="$KSU_REPO_NAME" -f headRef="$HEAD_REF" -f tagRef="$TAG_REF" -f objRef="$ksu_ref" 2>/dev/null)
             EXIT_CODE=$?
-            
+
             if [ $EXIT_CODE -eq 0 ] && [ ! -z "$RESULT" ]; then
               echo "  ✅ API Success"
               break
             fi
-            
+
             RETRY_COUNT=$((RETRY_COUNT + 1))
             echo "::warning::API failed (Attempt $RETRY_COUNT/$MAX_RETRIES). Retrying in ${RETRY_DELAY}s..."
             sleep $RETRY_DELAY
           done
-          
+
           if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
             echo "::error::GitHub API unreachable. Cannot validate $ksu_ref"
             exit 1
           fi
-          
+
           resolved_sha=$(echo "$RESULT" | jq -r '.data.repository | (.hb.t.o // .ht.t.o // .ho.o // "unknown")')
-          
+
           if [ "$resolved_sha" == "unknown" ]; then
             echo "::error::Ref/Hash '$ksu_ref' does not exist in $KSU_REPO_OWNER/$KSU_REPO_NAME"
             exit 1
           fi
-          
+
           echo "  ✅ Resolved: $ksu_type/$ksu_ref → $resolved_sha"
           echo "ksu_resolved_hash=$resolved_sha" >> "$GITHUB_OUTPUT"
-          
+
           # Inject ksu_resolved_hash into each device in the matrix
           merged_matrix=$(echo "$merged_matrix" | jq  --arg resolved_sha "$resolved_sha" 'map(.ksu_resolved_hash = $resolved_sha)')
-          
+
           # SUSFS hash fetch
           SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
           GITLAB_PROJECT_PATH="simonpunk/susfs4ksu"
-          
+
           declare -A default_branches=(
             ["android12-5.10"]="gki-android12-5.10"
             ["android13-5.15"]="gki-android13-5.15"
@@ -268,7 +268,7 @@ jobs:
             ["android15-6.6"]="gki-android15-6.6"
             ["android16-6.12"]="gki-android16-6.12"
           )
-          
+
           declare -A user_inputs=(
             ["android12-5.10"]="${{ inputs.android12-5_10_susfs_branch_or_commit }}"
             ["android13-5.15"]="${{ inputs.android13-5_15_susfs_branch_or_commit }}"
@@ -276,88 +276,88 @@ jobs:
             ["android15-6.6"]="${{ inputs.android15-6_6_susfs_branch_or_commit }}"
             ["android16-6.12"]="${{ inputs.android16-6_12_susfs_branch_or_commit }}"
           )
-          
+
           mapfile -t active_keys < <(
             echo "$merged_matrix" \
               | jq -r '.[] | select(.susfs == true) | "\(.android_version)-\(.kernel_version)"' \
               | sort -u
           )
-          
+
           echo "🔍 Resolving SUSFS hashes for: ${active_keys[*]:-none}"
-          
+
           declare -A susfs_hashes
           declare -A susfs_versions_per_key
-          
+
           for key in "${active_keys[@]}"; do
             default_val="${default_branches[$key]}"
             user_val="${user_inputs[$key]:-$default_val}"
-            
+
             # Build GraphQL query — include blob fetch only when releasing
             HASH_QUERY="{ project(fullPath: \"${GITLAB_PROJECT_PATH}\") { repository { ch: commit(ref: \"${user_val}\") { sha } } } }"
             RELEASE_QUERY="{ project(fullPath: \"${GITLAB_PROJECT_PATH}\") { repository { ch: commit(ref: \"${user_val}\") { sha } blobs(paths: [\"kernel_patches/include/linux/susfs.h\"], ref: \"${user_val}\") { nodes { rawBlob } } } } }"
-            
+
             if [ "${{ inputs.make_release }}" = "true" ]; then
               GL_QUERY="$RELEASE_QUERY"
             else
               GL_QUERY="$HASH_QUERY"
             fi
-            
+
             MAX_RETRIES=3
             RETRY_COUNT=0
             RETRY_DELAY=5
             resolved=""
-            
+
             until [ $RETRY_COUNT -ge $MAX_RETRIES ]; do
               RESPONSE=$(curl -s --fail -G "https://gitlab.com/api/graphql" --data-urlencode "query=$GL_QUERY")
               EXIT_CODE=$?
-              
+
               if [ $EXIT_CODE -eq 0 ] && [ -n "$RESPONSE" ]; then
                 resolved=$(echo "$RESPONSE" | jq -r '.data.project.repository.ch.sha // empty')
                 if [ -n "$resolved" ] && [ "$resolved" != "null" ]; then
                   echo "  ✅ Query for $key Success"
-                  
+
                   if [ "${{ inputs.make_release }}" = "true" ]; then
                     extracted=$(echo "$RESPONSE" | jq -r '.data.project.repository.blobs.nodes[0].rawBlob // empty' | grep '#define SUSFS_VERSION' | awk -F'"' '{print $2}')
                     susfs_versions_per_key[$key]="${extracted:-unknown}"
                     echo "  ✅ $key → SUSFS_VERSION = ${extracted:-unknown}"
                   fi
-                  
+
                   break
                 fi
               fi
-              
+
               RETRY_COUNT=$((RETRY_COUNT + 1))
               echo "::warning::GitLab GraphQL API failed (Attempt $RETRY_COUNT/$MAX_RETRIES). Retrying..."
               sleep $RETRY_DELAY
             done
-            
+
             # Final Validation — SUSFS hash
             if [ -z "$resolved" ] || [ "$resolved" = "null" ]; then
               echo "::error::Could not resolve SUSFS ref '$user_val' for $key on GitLab."
               exit 1
             fi
-            
+
             # Final Validation — SUSFS version
             if [ "${{ inputs.make_release }}" = "true" ] && [ "${susfs_versions_per_key[$key]:-unknown}" = "unknown" ]; then
               echo "::error::Could not extract SUSFS_VERSION from susfs.h for '$key' after $MAX_RETRIES attempts. Cannot proceed with release."
               exit 1
             fi
-            
+
             susfs_hashes["$key"]="$resolved"
             echo "  ✅ Resolved: $key → $resolved"
           done
-          
+
           # Write CSV list of active GKI versions
           active_gki_keys_csv=$(IFS=','; echo "${active_keys[*]:-}")
           echo "active_gki_keys=$active_gki_keys_csv" >> "$GITHUB_OUTPUT"
-          
+
           # Write hash to GITHUB_OUTPUT
           echo "susfs_hash_android12_5_10=${susfs_hashes[android12-5.10]:-unknown}" >> "$GITHUB_OUTPUT"
           echo "susfs_hash_android13_5_15=${susfs_hashes[android13-5.15]:-unknown}" >> "$GITHUB_OUTPUT"
           echo "susfs_hash_android14_6_1=${susfs_hashes[android14-6.1]:-unknown}"   >> "$GITHUB_OUTPUT"
           echo "susfs_hash_android15_6_6=${susfs_hashes[android15-6.6]:-unknown}"   >> "$GITHUB_OUTPUT"
           echo "susfs_hash_android16_6_12=${susfs_hashes[android16-6.12]:-unknown}" >> "$GITHUB_OUTPUT"
-          
+
           # SUSFS_VERSION — only when releasing
           if [ "${{ inputs.make_release }}" = "true" ]; then
             susfs_base_version="unknown"
@@ -368,12 +368,12 @@ jobs:
                 break
               fi
             done
-            
+
             if [ "$susfs_base_version" = "unknown" ]; then
               echo "::error::Could not extract SUSFS_VERSION from susfs.h for any active GKI key. Cannot proceed with release."
               exit 1
             fi
-            
+
             # make_release=true: mismatch is a hard error — prevents wrong tag
             for key in "${active_keys[@]}"; do
               key_ver="${susfs_versions_per_key[$key]:-unknown}"
@@ -382,10 +382,10 @@ jobs:
                 exit 1
               fi
             done
-            
+
             echo "susfs_base_version=$susfs_base_version" >> "$GITHUB_OUTPUT"
           fi
-          
+
           # Inject susfs_resolved_hash into each device in the matrix
           susfs_hashes_json=$(jq -n \
             --arg a12 "${susfs_hashes[android12-5.10]:-unknown}" \
@@ -400,7 +400,7 @@ jobs:
               "android15-6.6":  $a15,
               "android16-6.12": $a16
             }')
-          
+
           echo "$susfs_hashes_json" > susfs_lookup_temp.json
           merged_matrix=$(echo "$merged_matrix" | jq \
             --slurpfile hashes_array susfs_lookup_temp.json \
@@ -408,9 +408,9 @@ jobs:
               ($hashes_array[0]) as $hashes |
               [.[] | . + {susfs_resolved_hash: ($hashes["\(.android_version)-\(.kernel_version)"] // "unknown")}]
             ')
-          
+
           rm susfs_lookup_temp.json
-          
+
           merged_matrix=$(echo "$merged_matrix" | jq '
             sort_by(
               (.os_version | gsub("A"; "") | tonumber? // 0) * -1,
@@ -419,7 +419,7 @@ jobs:
           ')
 
           echo "$merged_matrix" > final_matrix_temp.json
-          
+
           # Recalculate wrapped with updated matrix and write output
           wrapped=$(jq --slurp '{ include: .[] }' final_matrix_temp.json)
           echo "matrix=$(echo "$wrapped" | jq -c .)" >> "$GITHUB_OUTPUT"
@@ -438,47 +438,47 @@ jobs:
         run: |
           ksu_type="${{ fromJSON(steps.set-matrix.outputs.ksu_options_normalized)[0].type }}"
           ksu_ref="${{ fromJSON(steps.set-matrix.outputs.ksu_options_normalized)[0].hash }}"
-          
+
           ksu_display=""
-          if [ "$ksu_type" = "BAKASU" ] || [ "$ksu_type" = "KSU" ]; then
+          if [ "$ksu_type" = "KSUN" ] || [ "$ksu_type" = "KSU" ]; then
             if [[ "$ksu_ref" =~ ^[0-9a-f]{40}$ ]]; then
               ksu_display+="📌 \`$ksu_type\`, \`$ksu_ref\`"
             else
               ksu_display+="🔀 \`$ksu_type\`, \`$ksu_ref\` (\`${{ steps.set-matrix.outputs.ksu_resolved_hash }}\`)"
             fi
           fi
-          
+
           build_ts_input="${{ inputs.build_timestamp }}"
           if [ -z "$build_ts_input" ]; then
             build_ts_display="⏱️ auto (current build time)"
           else
             build_ts_display="📌 \`$build_ts_input\`"
           fi
-          
+
           {
             cat << 'EOF'
           ## 🎯 Build Plan
-          
-          **Target:** ${{ inputs.op_model }}  
-          **Devices:** ${{ steps.set-matrix.outputs.count }}  
-          
+
+          **Target:** ${{ inputs.op_model }}
+          **Devices:** ${{ steps.set-matrix.outputs.count }}
+
           **Configuration:**
           EOF
-          
+
             echo "- KSU Config: $ksu_display"
             echo "- Build Timestamp: $build_ts_display"
-          
+
             cat << 'EOF'
           - Optimization: ${{ inputs.optimize_level }}
           - Clean Build/No Ccache: ${{ inputs.clean_build && '✅ Yes' || '❌ No' }}
           - Create Release: ${{ inputs.make_release && '✅ Yes' || '❌ No' }}
           - Create Debug Artifacts: ${{ inputs.debug && '✅ Yes' || '❌ No' }}
           - Sync toolchains: ${{ inputs.mirror_toolchains && '✅ Yes' || '❌ No' }}
-          
+
           **SUSFS Configuration:**
           EOF
           } >> "$GITHUB_STEP_SUMMARY"
-          
+
           # Display SUSFS config for each kernel version
           declare -A susfs_inputs=(
             ["android12-5.10"]="${{ inputs.android12-5_10_susfs_branch_or_commit }}"
@@ -487,7 +487,7 @@ jobs:
             ["android15-6.6"]="${{ inputs.android15-6_6_susfs_branch_or_commit }}"
             ["android16-6.12"]="${{ inputs.android16-6_12_susfs_branch_or_commit }}"
           )
-          
+
           declare -A step_hashes=(
             ["android12-5.10"]="${{ steps.set-matrix.outputs.susfs_hash_android12_5_10 }}"
             ["android13-5.15"]="${{ steps.set-matrix.outputs.susfs_hash_android13_5_15 }}"
@@ -495,15 +495,15 @@ jobs:
             ["android15-6.6"]="${{ steps.set-matrix.outputs.susfs_hash_android15_6_6 }}"
             ["android16-6.12"]="${{ steps.set-matrix.outputs.susfs_hash_android16_6_12 }}"
           )
-          
+
           # Iterate only on the GKI versions present in this run
           IFS=',' read -ra active_keys_display \
             <<< "${{ steps.set-matrix.outputs.active_gki_keys }}"
-          
+
           for key in "${active_keys_display[@]}"; do
             value="${susfs_inputs[$key]:-}"
             fetched_hash="${step_hashes[$key]:-unknown}"
-            
+
             if [ -z "$value" ]; then
               # Auto: no input > hash resolved by ls-remote
               echo "- $key: 🔄 auto (\`$fetched_hash\`)" >> $GITHUB_STEP_SUMMARY
@@ -515,10 +515,10 @@ jobs:
               echo "- $key: 🔀 \`$value\` (\`$fetched_hash\`)" >> $GITHUB_STEP_SUMMARY
             fi
           done
-          
+
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "> **💡 Note:** Hashes are resolved at run time via API calls before builds start." >> $GITHUB_STEP_SUMMARY
-          
+
           # Add A restriction note for android-kernel filters
           if [[ "${{ inputs.op_model }}" == android*-*.* ]]; then
             echo "" >> $GITHUB_STEP_SUMMARY
@@ -637,7 +637,7 @@ jobs:
             CACHE_DIR="${{ github.workspace }}/.ccache"
             CCACHE_LOG="${{ github.workspace }}/ccache.log"
             mkdir -p "$CACHE_DIR"
-            
+
             SETTINGS=(
               "CCACHE_DIR=$CACHE_DIR"
               "CCACHE_MAXSIZE=12G"
@@ -655,17 +655,17 @@ jobs:
               "CCACHE_LOGFILE=${CCACHE_LOG}"
               "CCACHE_SLOPPINESS=file_macro,time_macros,include_file_mtime,include_file_ctime,pch_defines,system_headers,locale"
             )
-            
+
             for setting in "${SETTINGS[@]}"; do
               export "$setting"
               echo "$setting" >> "$GITHUB_ENV"
             done
-            
+
             if ccache --help 2>&1 | grep -q 'depend_mode'; then
               export CCACHE_DEPEND=true
               echo "CCACHE_DEPEND=true" >> "$GITHUB_ENV"
             fi
-            
+
             echo "✅ ccache configured successfully"
             echo "Current ccache configuration:"
             ccache -p
@@ -699,7 +699,7 @@ jobs:
         if: always()
         run: |
           echo "::group::Build Statistics"
-          
+
           echo "Device: ${{ matrix.model }}"
           echo "OS Version: ${{ matrix.os_version }}"
           echo "Kernel: ${{ matrix.android_version }}-${{ matrix.kernel_version }}"
@@ -707,15 +707,15 @@ jobs:
             echo "SUSFS Hash: ${{ matrix.susfs_resolved_hash }}"
           fi
           echo "Status: ${{ job.status }}"
-          
+
           if [ "${{ steps.build.outcome }}" = "success" ]; then
             echo ""
             echo "✅ Build completed successfully"
             echo ""
             echo "Outputs:"
             echo "  - Kernel: ${{ steps.build.outputs.kernel_version }}"
-            if [ "${{ matrix.ksu_type }}" = "BAKASU" ]; then
-              echo "  - ReSukiSU: v${{ steps.build.outputs.ksu_version }}"
+            if [ "${{ matrix.ksu_type }}" = "KSUN" ]; then
+              echo "  - KSUN: v${{ steps.build.outputs.ksu_version }}"
               echo "ksun_ver=${{ steps.build.outputs.ksu_version }}" >> "$GITHUB_OUTPUT"
               echo "ksu_ver=" >> "$GITHUB_OUTPUT"
             else
@@ -727,55 +727,55 @@ jobs:
               echo "  - SUSFS: ${{ steps.build.outputs.susfs_version }}"
             fi
             echo "  - Build time: ${{ steps.build.outputs.build_time }}s"
-            
+
             if [ "${{ inputs.clean_build }}" != "true" ]; then
               echo "  - ccache hit rate: ${{ steps.build.outputs.ccache_hit_rate }}"
               echo "  - ccache direct rate: ${{ steps.build.outputs.ccache_direct_rate }}"
             else
               echo "  - ccache: disabled (clean build)"
             fi
-            
+
             if [ -n "${{ steps.build.outputs.warnings }}" ]; then
               echo "  - Warnings: ${{ steps.build.outputs.warnings }}"
             fi
           else
             echo "❌ Build failed"
           fi
-          
+
           echo "::endgroup::"
 
       - name: 📝 Job summary
         if: always()
         run: |
           cat >> $GITHUB_STEP_SUMMARY << EOF
-          
+
           ### ${{ matrix.model }} (${{ matrix.os_version }}) - ${{ job.status == 'success' && '✅ Success' || '❌ Failed' }}
-          
+
           **Kernel:** ${{ matrix.android_version }}-${{ matrix.kernel_version }}
           EOF
-          
+
           if [ "${{ matrix.susfs }}" = true ]; then
             cat >> $GITHUB_STEP_SUMMARY << EOF
           **SUSFS Hash:** \`${{ matrix.susfs_resolved_hash }}\`
           EOF
           fi
-          
+
           if [ "${{ steps.build.outcome }}" = "success" ]; then
             cat >> $GITHUB_STEP_SUMMARY << EOF
           | Metric | Value |
           |--------|-------|
           | **Kernel** | ${{ steps.build.outputs.kernel_version }} |
           EOF
-            if [ "${{ matrix.ksu_type }}" = "BAKASU" ]; then
+            if [ "${{ matrix.ksu_type }}" = "KSUN" ]; then
               cat >> $GITHUB_STEP_SUMMARY << EOF
-          | **ReSukiSU** | v${{ steps.build.outputs.ksu_version }} |
+          | **KSUN** | v${{ steps.build.outputs.ksu_version }} |
           EOF
             else
               cat >> $GITHUB_STEP_SUMMARY << EOF
           | **KSU** | v${{ steps.build.outputs.ksu_version }} |
           EOF
             fi
-            
+
             if [ "${{ matrix.susfs }}" = true ]; then
               cat >> $GITHUB_STEP_SUMMARY << EOF
           | **SUSFS** | ${{ steps.build.outputs.susfs_version }} |
@@ -784,20 +784,20 @@ jobs:
           cat >> $GITHUB_STEP_SUMMARY << EOF
           | **Build Time** | ${{ steps.build.outputs.build_time }}s |
           EOF
-            
+
             if [ "${{ inputs.clean_build }}" != "true" ]; then
               cat >> $GITHUB_STEP_SUMMARY << EOF
           | **ccache Hit Rate** | ${{ steps.build.outputs.ccache_hit_rate }} |
           | **ccache Direct Rate** | ${{ steps.build.outputs.ccache_direct_rate }} |
           EOF
             fi
-            
+
             if [ -n "${{ steps.build.outputs.warnings }}" ]; then
               echo "| **Warnings** | ${{ steps.build.outputs.warnings }} |" >> $GITHUB_STEP_SUMMARY
             fi
-            
+
             cat >> $GITHUB_STEP_SUMMARY << EOF
-          
+
           **Image SHA256:** \`${{ steps.build.outputs.image_sha256 }}\`
           **AnyKernel3 Zip SHA256:** \`${{ steps.build.outputs.zip_sha256 }}\`
           EOF
@@ -807,14 +807,14 @@ jobs:
         if: always()
         run: |
           echo "::group::Cleanup"
-          
+
           # Remove build artifacts but PRESERVE ccache
           sudo rm -rf "$GITHUB_WORKSPACE/out" || true
           sudo rm -rf "$GITHUB_WORKSPACE/build" || true
           sudo rm -rf "$GITHUB_WORKSPACE/kernel/out" || true
           sudo rm -rf "$GITHUB_WORKSPACE/.repo" || true
           sudo rm -rf /tmp/* || true
-          
+
           # Show ccache stats (don't clear it!)
           if command -v ccache >/dev/null 2>&1; then
             echo ""
@@ -823,11 +823,11 @@ jobs:
             echo ""
             echo "💾 ccache preserved for next build"
           fi
-          
+
           echo ""
           echo "💽 Final disk usage:"
           df -h /
-          
+
           echo "::endgroup::"
 
   trigger-release:
@@ -843,7 +843,7 @@ jobs:
       REPO_NAME: ${{ github.event.repository.name }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       SUSFS_BASE_VERSION: ${{ needs.set-op-model.outputs.susfs_base_version }}
-      RELEASE_NAME: '*TEST BUILD* OnePlus Kernels With BakaSU & SUSFS ${{ needs.set-op-model.outputs.susfs_base_version }} *TEST BUILD*'
+      RELEASE_NAME: '*TEST BUILD* OnePlus Kernels With KernelSU-Next & SUSFS ${{ needs.set-op-model.outputs.susfs_base_version }} *TEST BUILD*'
     steps:
       - name: 📥 Checkout code
         uses: actions/checkout@v6
@@ -856,18 +856,18 @@ jobs:
           PIN=$(grep -o '"hash":"[0-9a-f]\{40\}"' .github/workflows/build-kernel-release.yml | head -1 | cut -d'"' -f4)
           SHORT=${PIN:0:7}
           LATEST_MATCHING_TAG=$(gh api repos/$REPO_OWNER/$REPO_NAME/tags \
-            --jq "[.[] | select(.name | startswith(\"BakaSU-${SHORT}-SUSFS-${SUSFS_BASE_VERSION}-r\"))] \
+            --jq "[.[] | select(.name | startswith(\"${SHORT}-SUSFS-${SUSFS_BASE_VERSION}-r\"))] \
                   | sort_by(.name | split(\"-r\")[1] | tonumber) \
                   | last | .name // empty")
-          
+
           if [ -z "$LATEST_MATCHING_TAG" ]; then
             # No existing release for this version SUSFS → first release
-            NEW_TAG="BakaSU-${SHORT}-SUSFS-${SUSFS_BASE_VERSION}-r1"
+            NEW_TAG="${SHORT}-SUSFS-${SUSFS_BASE_VERSION}-r1"
           else
             # Only increment the -r* suffix of the latest release for this version
             NEW_TAG=$(echo "$LATEST_MATCHING_TAG" | awk -F'-r' '{printf "%s-r%d", $1, $2+1}')
           fi
-          
+
           echo "New tag: $NEW_TAG"
           echo "NEW_TAG=${NEW_TAG}" >> $GITHUB_ENV
           git tag $NEW_TAG
@@ -884,15 +884,15 @@ jobs:
         id: generate-notes
         run: |
           echo "=== Start building the release notes ==="
-          
+
           # Remove ccache-binary artifacts
           rm -f ./downloaded-artifacts/ccache-binary.zip
-          
+
           # Collect build metadata
           declare -A device_info
-          
+
           JSON_BUILD_DATA=$(jq -c '.' ./downloaded-artifacts/matrix.json)
-          
+
           for file in $(find downloaded-artifacts -maxdepth 1 -name "*.zip" -type f | sort); do
             if [ -f "$file" ]; then
               zipname=$(basename "$file" .zip)
@@ -912,14 +912,14 @@ jobs:
               device_info["$full_model"]="$model|$os_version|$kernel_version|$ksu_type|$ksu_ver|$susfs_ver|$zipname"
             fi
           done
-          
+
           ksu_type="${{ fromJSON(needs.set-op-model.outputs.ksu_options_normalized)[0].type }}"
           ksu_ref="${{ fromJSON(needs.set-op-model.outputs.ksu_options_normalized)[0].hash }}"
           ksu_resolved_hash="${{ needs.set-op-model.outputs.ksu_resolved_hash }}"
-          
+
           OPTIMIZE_LEVEL="${{ inputs.optimize_level }}"
           CLEAN_BUILD="${{ inputs.clean_build }}"
-          
+
           # Hash map for GKI version
           declare -A susfs_map=(
             ["android12-5.10"]="${{ needs.set-op-model.outputs.susfs_hash_android12_5_10 }}"
@@ -928,31 +928,31 @@ jobs:
             ["android15-6.6"]="${{ needs.set-op-model.outputs.susfs_hash_android15_6_6 }}"
             ["android16-6.12"]="${{ needs.set-op-model.outputs.susfs_hash_android16_6_12 }}"
           )
-          
+
           # List of GKI versions present in this run
           IFS=',' read -ra active_gki_keys \
             <<< "${{ needs.set-op-model.outputs.active_gki_keys }}"
-          
+
           cat << EOF > release_notes.md
-          # 🎯 OnePlus Kernels with BakaSU & SUSFS $SUSFS_BASE_VERSION
-          
-          > **Build Date:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')  
-          > **Build ID:** \`${{ github.run_id }}\`  
+          # 🎯 OnePlus Kernels with KernelSU-Next & SUSFS $SUSFS_BASE_VERSION
+
+          > **Build Date:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          > **Build ID:** \`${{ github.run_id }}\`
           > **Workflow:** [\`${{ github.workflow }}\`](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-          
+
           ---
-          
+
           ## 📦 Built Devices (${#device_info[@]} total)
-          
+
           | Model | OS Version | Kernel Version | Features |
           |-------|------------|----------------|----------|
           EOF
-          
+
           while IFS= read -r full_key; do
             [ -z "$full_key" ] && continue
-            
+
             IFS='|' read -r model os_ver kernel_ver _ _ _ zipfile <<< "${device_info["$full_key"]}"
-            
+
             # Use jq to extract feature flags for this model from the JSON matrix.
             # Reconstruct the original model name (e.g. OP13r-6.1.118) in case the ZIP
             # had the kernel version suffix stripped for display. Try exact ORIG_MODEL
@@ -965,7 +965,7 @@ jobs:
               ([ .[] | select(.model == $MODEL      and .os_version == $OS) ][0]) |
               "\(.hmbird // false)\t\(.susfs // false)\t\(.bbr // false)\t\(.bbr3 // false)\t\(.bbg // false)\t\(.ttl // false)\t\(.ip_set // false)\t\(.unicode // false)\t\(.ds // false)\t\(.ntsync // false)"
             ' <<< "$JSON_BUILD_DATA")
-            
+
             features=()
              # If no match found, skip or handle error
             if [[ -z "$feature_flags" ]]; then
@@ -973,7 +973,7 @@ jobs:
               features_str="N/A"
             else
               IFS=$'\t' read -r hmbird susfs bbr bbr3 bbg ttl ip_set unicode ds ntsync <<< "$feature_flags"
-              
+
               # Build features string based on boolean values
               [[ "$hmbird" == "true" ]] && features+=("🐦 HMBIRD")
               [[ "$susfs" == "true" ]] && features+=("ඞ SusFS")
@@ -985,19 +985,19 @@ jobs:
               [[ "$unicode" == "true" ]] && features+=("🔧 Unicode Fix")
               [[ "$ds" == "true" ]] && features+=("💻 Droidspaces")
               [[ "$ntsync" == "true" ]] && features+=("🔃 NTSync")
-              
+
               total=${#features[@]}
               if [ $total -eq 0 ]; then
                 features_str="N/A"
               else
                 features_str=""
                 count=0
-                
+
                 for item in "${features[@]}"; do
                   count=$((count + 1))
-                  
+
                   features_str+="$item"
-                  
+
                   if [ $count -lt $total ]; then
                     if [ $((count % 3)) -eq 0 ]; then
                       features_str+="<br>"
@@ -1008,19 +1008,19 @@ jobs:
                 done
               fi
             fi
-            
+
             if [[ "$os_ver" =~ ^A[0-9]+$ ]]; then
               os_display_version="Android ${os_ver#A}"
             else
               os_display_version=$os_ver
             fi
-            
+
             download_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${NEW_TAG}/${zipfile}.zip"
             model_link="[$model]($download_url)"
             printf "| %s | %-10s | %-16s | %-48s |\n" \
               "$model_link" "$os_display_version" "$kernel_ver" "$features_str" >> release_notes.md
           done < <(printf '%s\n' "${!device_info[@]}" | sort)
-          
+
           if [ ${#device_info[@]} -gt 0 ]; then
             first_entry=$(printf '%s\n' "${!device_info[@]}" | sort | head -n1)
             IFS='|' read -r _ _ _ _ ksu_ver_global _ _ <<< "${device_info["$first_entry"]}"
@@ -1028,13 +1028,13 @@ jobs:
             echo "::error::No device info found!" >&2
             exit 1
           fi
-          
+
           cat << EOF >> release_notes.md
-          
+
           ---
-          
+
           ## 🔧 Build Configuration
-          
+
           | Component | Version/Setting |
           |-----------|----------------|
           EOF
@@ -1048,12 +1048,12 @@ jobs:
               echo "$input ($resolved)"
             fi
           }
-          
+
           ksu_display=$(ksu_display_value "$ksu_ref" "$ksu_resolved_hash")
-          if [ "$ksu_type" == "BAKASU" ]; then
+          if [ "$ksu_type" == "KSUN" ]; then
             cat << EOF >> release_notes.md
-          | **ReSukiSU Branch** | \`$ksu_display\` |
-          | **ReSukiSU Version** | \`$ksu_ver_global\` |
+          | **KernelSU-Next Branch** | \`$ksu_display\` |
+          | **KernelSU-Next Version** | \`$ksu_ver_global\` |
           EOF
           elif [ "$ksu_type" == "KSU" ]; then
             cat << EOF >> release_notes.md
@@ -1071,24 +1071,24 @@ jobs:
           | **Optimization Level** | \`$OPTIMIZE_LEVEL\` |
           | **Clean Build** | $( [ "$CLEAN_BUILD" = "true" ] && echo "✅ Yes (no ccache)" || echo "❌ No (ccache enabled)" ) |
           | **Compiler** | Clang (version varies by device) |
-          
+
           ### 📌 SUSFS Branch Mapping
-          
+
           | Kernel Version | SUSFS Commit |
           |----------------|--------------|
           $(for key in "${active_gki_keys[@]}"; do
             echo "| $key | \`${susfs_map[$key]:-unknown}\` |"
           done)
-          
+
           ---
-          
+
           ## ✨ Features & Capabilities
-          
+
           ### 🔐 Root Management
           EOF
-          if [ "$ksu_type" == "BAKASU" ]; then
+          if [ "$ksu_type" == "KSUN" ]; then
             cat << EOF >> release_notes.md
-          - **ReSukiSU** - Next-generation kernel-level root solution
+          - **KernelSU-Next** - Next-generation kernel-level root solution
           EOF
           elif [ "$ksu_type" == "KSU" ]; then
             cat << EOF >> release_notes.md
@@ -1098,7 +1098,7 @@ jobs:
           cat << EOF >> release_notes.md
           - **SUSFS $SUSFS_BASE_VERSION** - Advanced hiding and security features
           EOF
-          if [ "$ksu_type" == "BAKASU" ] && [ "${ksu_ver_global:-0}" -lt 12884 ]; then
+          if [ "$ksu_type" == "KSUN" ] && [ "${ksu_ver_global:-0}" -lt 12884 ]; then
             cat << EOF >> release_notes.md
           - **Magic Mount Support** - Seamless file system modifications
           EOF
@@ -1122,7 +1122,7 @@ jobs:
             - ✅ AVC_SPOOF - Spoof Procfs avc denial logs
           - **Ptrace Leak Fix** - For kernels < 5.16
           - **Unicode Fix** - Prevent path traversal and other detections using non-printable Unicode codepoints [Experimental]
-          
+
           ### 🚀 Performance & Networking
           - **BBRv1** - Improved TCP congestion control
           - **BBRv3** - Improved TCP congestion control
@@ -1133,53 +1133,53 @@ jobs:
           - **LTO (Link Time Optimization)** - Optimized binary size and performance
           - **ccache-accelerated builds** - Faster compilation times
           - **Optimisation Patches** - Memory, I/O, CPU scheduler, network and other general tunings
-          
+
           ### 🔧 System Features
           - **TMPFS_XATTR** - Extended attributes for tmpfs (Mountify support)
           - **TMPFS_POSIX_ACL** - POSIX ACLs for tmpfs
           - **HMBIRD SCX** - Scheduler extensions for all SM8750/MT6991 devices
           - **Droidspaces** - Support Portable Linux containers to run full Linux environments.
           - **NTSync** - Provide high-performance, low-latency synchronization primitives compatible with the Windows NT kernel API
-          
+
           ---
-          
+
           ## 📱 Manager Applications
-          
+
           ### Official Manager
           EOF
-          if [ "$ksu_type" == "BAKASU" ]; then
+          if [ "$ksu_type" == "KSUN" ]; then
             cat << EOF >> release_notes.md
-          - **ReSukiSU Manager**  
-            → [GitHub Release](https://github.com/KernelSU/KernelSU/releases)
+          - **KernelSU-Next Manager Manager**
+            → [GitHub Release](https://github.com/KernelSU-Next/KernelSU-Next/releases)
           EOF
           elif [ "$ksu_type" == "KSU" ]; then
             cat << EOF >> release_notes.md
-          - **KernelSU Manager**  
+          - **KernelSU Manager**
             → [GitHub Release](https://github.com/tiann/KernelSU/releases)
           EOF
           fi
           cat << EOF >> release_notes.md
           ### Community Managers
-          - **WildKSU Manager** (Recommended for additional features)  
+          - **WildKSU Manager** (Recommended for additional features)
             → [GitHub Release](https://github.com/WildKernels/Wild_KSU/releases)
-          
+
           ### Required Module
-          - **KSU SUSFS Module** (Required for SUSFS features)  
+          - **KSU SUSFS Module** (Required for SUSFS features)
             → [GitHub Release](https://github.com/sidex15/ksu_module_susfs/releases)
-          
+
           ### Recomended Flasher
-          - **Kernel Flasher** (Required for flashing AnyKernel3 zips and backups and OTA)  
+          - **Kernel Flasher** (Required for flashing AnyKernel3 zips and backups and OTA)
             → [GitHub Release](https://github.com/fatalcoder524/KernelFlasher/releases)
-          
+
           ---
-          
+
           ## 📥 Installation Instructions
-          
+
           ### Prerequisites
           - Unlocked bootloader.
           - Backup your current boot image.
           - Have root access using Magisk / KernelSU / Apatch (Any forks).
-          
+
           ### Via Kernel Flasher
           1. Download the correct AnyKernel3 ZIP for your device.
           2. If you previously used another root method, clean it up first:
@@ -1191,11 +1191,11 @@ jobs:
           4. Install the KernelSU Manager APK, same version as mentioned in the AnyKernel3 ZIP name.
           5. Open the KernelSU app.
           6. Reboot the device if you performed any cleanup in step 2.
-          
+
           ---
-          
+
           ## 📜 Changelog
-          
+
           ### This Release
           - Updated SUSFS to $SUSFS_BASE_VERSION.
           - Added HMBIRD support for all SM8750/MT6991 devices.
@@ -1210,26 +1210,26 @@ jobs:
           - Unicode Bypass Fix
           - Droidspaces Support
           - NTSync Support
-          
+
           ### Previous Releases
           See [Releases Page](${{ github.server_url }}/${{ github.repository }}/releases)
-          
+
           ---
-          
+
           ## 🙏 Credits
-          
-          - **ReSukiSU Team** - Root solution
+
+          - **KernelSU-Next Team** - Root solution
           - **KernelSU Team** - Root solution
           - **simonpunk** - SUSFS development
           - **OnePlus** - Kernel source code
           - **Community Contributors** - Testing and feedback
-          
+
           ---
-          
+
           **⚡ Built with ❤️ by the community**
-          
+
           EOF
-          
+
           echo "--- Final Release Notes ---"
           cat release_notes.md
 
@@ -1254,17 +1254,17 @@ jobs:
         if: success()
         run: |
           cat >> $GITHUB_STEP_SUMMARY << EOF
-          
+
           ---
-          
+
           ## 🎉 Release Created Successfully
-          
-          **Tag:** [\`${{ env.NEW_TAG }}\`](${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ env.NEW_TAG }})  
+
+          **Tag:** [\`${{ env.NEW_TAG }}\`](${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ env.NEW_TAG }})
           **Kernels:** $(find ./downloaded-artifacts -maxdepth 1 -name "*.zip" -type f | wc -l)
-          
+
           ### 📦 Assets
           EOF
-          
+
           for zip in ./downloaded-artifacts/*.zip; do
             if [ -f "$zip" ]; then
               name=$(basename "$zip")
