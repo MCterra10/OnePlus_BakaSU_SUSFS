@@ -931,7 +931,7 @@ runs:
           curl --fail --location --proto '=https' -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/dev/kernel/setup.sh" | bash -s "$KSU_INPUT"
         fi
         git submodule update --init --recursive
-        cd KernelSU/kernel
+        cd KernelSU-Next/kernel
 
         COMMITS_COUNT=$(/usr/bin/git rev-list --count HEAD)
 
